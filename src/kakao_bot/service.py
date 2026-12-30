@@ -24,6 +24,8 @@ class ReplySender(Protocol):
 class RoomTypeResolver(Protocol):
     async def get_room_type(self, room_id: str) -> str | None: ...
 
+    async def get_bot_user_id(self) -> str | None: ...
+
     async def query(
         self, query: str, bind: list[str] | None = None
     ) -> list[dict[str, Any]]: ...
@@ -39,6 +41,8 @@ class EventOutcome(StrEnum):
     MEMBER_DEPARTURE_ANNOUNCED = "member_departure_announced"
     GAME_REPLIED = "game_replied"
     MESSAGE_DELETION_REPORTED = "message_deletion_reported"
+    BOT_MESSAGE_DELETION_IGNORED = "bot_message_deletion_ignored"
+    MESSAGE_DELETION_AUTHOR_UNVERIFIED = "message_deletion_author_unverified"
     ALREADY_REGISTERED = "already_registered"
     NOT_REGISTERED = "not_registered"
     INVALID_REGISTRATION_CODE = "invalid_registration_code"
@@ -343,6 +347,16 @@ class KakaoBot:
                 event.sender_id,
                 actor,
             )
+            bot_user_id = await self._room_type_resolver.get_bot_user_id()
+            if bot_user_id is None or original.sender_id is None:
+                logger.warning(
+                    "Skipping deleted message repost because its author cannot be verified"
+                )
+                return EventOutcome.MESSAGE_DELETION_AUTHOR_UNVERIFIED
+            if original.sender_id == bot_user_id:
+                self._remember_event(event)
+                return EventOutcome.BOT_MESSAGE_DELETION_IGNORED
+
             author = await self._resolve_member_name(
                 event.chat_id, original.sender_id, original.sender_name
             )

@@ -24,12 +24,17 @@ class FakeRoomTypeResolver:
         self,
         room_types: dict[str, str] | None = None,
         query_rows: list[dict[str, object]] | None = None,
+        bot_user_id: str | None = "bot-1",
     ) -> None:
         self.room_types = room_types or {}
         self.query_rows = query_rows or []
+        self.bot_user_id = bot_user_id
 
     async def get_room_type(self, room_id: str) -> str | None:
         return self.room_types.get(room_id)
+
+    async def get_bot_user_id(self) -> str | None:
+        return self.bot_user_id
 
     async def query(
         self, query: str, bind: list[str] | None = None
@@ -173,10 +178,11 @@ def create_bot(
     room_types: dict[str, str] | None = None,
     tracking: InMemoryTrackingRepository | None = None,
     query_rows: list[dict[str, object]] | None = None,
+    bot_user_id: str | None = "bot-1",
 ) -> tuple[KakaoBot, FakeReplySender, InMemoryRoomRegistry]:
     sender = FakeReplySender()
     registry = InMemoryRoomRegistry()
-    resolver = FakeRoomTypeResolver(room_types, query_rows)
+    resolver = FakeRoomTypeResolver(room_types, query_rows, bot_user_id)
     tracking_repository = tracking or InMemoryTrackingRepository()
     codes = RegistrationCodeManager(code_factory=lambda: "123456")
     unregistration_codes = RegistrationCodeManager(code_factory=lambda: "654321")
@@ -401,6 +407,50 @@ class KakaoBotTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("원 작성자: 현재 닉네임", sender.calls[0][1])
         self.assertIn("내용: 삭제테스트123", sender.calls[0][1])
         self.assertIn(("room-1", "server-200"), tracking.deleted)
+
+    async def test_does_not_repost_bot_message_hidden_by_admin(self) -> None:
+        bot_message = event(
+            "🗑️ 삭제된 메시지를 감지했습니다.\n내용: 원래 메시지",
+            origin="WRITE",
+            message_id="100",
+            server_message_id="server-100",
+            sender_id="bot-1",
+        )
+        source_row = {**bot_message["json"], "message": bot_message["msg"]}
+        for tracked in (True, False):
+            with self.subTest(tracked=tracked):
+                tracking = InMemoryTrackingRepository()
+                bot, sender, registry = create_bot(
+                    tracking=tracking, query_rows=[] if tracked else [source_row]
+                )
+                await registry.register("room-1", "OM")
+                if tracked:
+                    await bot.handle_payload(bot_message)
+
+                outcome = await bot.handle_payload(
+                    event(
+                        '{"feedType":14,"hidden":true,"logId":"server-100"}',
+                        origin="SYNCDLMSG",
+                        message_id="101",
+                        sender_id="admin-1",
+                    )
+                )
+
+                self.assertEqual(outcome, EventOutcome.BOT_MESSAGE_DELETION_IGNORED)
+                self.assertEqual(sender.calls, [])
+                self.assertIn(("room-1", "server-100"), tracking.deleted)
+
+    async def test_does_not_repost_when_bot_user_id_is_unavailable(self) -> None:
+        bot, sender, registry = create_bot(bot_user_id=None)
+        await registry.register("room-1", "OM")
+        await bot.handle_payload(event("원문", message_id="100", origin="MSG"))
+
+        outcome = await bot.handle_payload(
+            event('{"logId":"100"}', origin="SYNCDLMSG", message_id="101")
+        )
+
+        self.assertEqual(outcome, EventOutcome.MESSAGE_DELETION_AUTHOR_UNVERIFIED)
+        self.assertEqual(sender.calls, [])
 
     async def test_falls_back_to_iris_for_message_written_before_tracking(self) -> None:
         bot, sender, registry = create_bot(

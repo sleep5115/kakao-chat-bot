@@ -10,6 +10,18 @@ from kakao_bot.iris import IrisApiClient
 
 
 class IrisApiClientTests(unittest.IsolatedAsyncioTestCase):
+    async def test_bot_user_id_comes_from_iris_config(self) -> None:
+        async def handler(request: httpx.Request) -> httpx.Response:
+            self.assertEqual(request.method, "GET")
+            self.assertEqual(request.url.path, "/config")
+            return httpx.Response(200, json={"bot_id": 1234567890})
+
+        client = IrisApiClient(Settings(), transport=httpx.MockTransport(handler))
+        try:
+            self.assertEqual(await client.get_bot_user_id(), "1234567890")
+        finally:
+            await client.close()
+
     async def test_reply_uses_official_iris_payload(self) -> None:
         captured: list[httpx.Request] = []
 

@@ -45,6 +45,14 @@ class IrisApiClient:
             raise ValueError("Iris /config response must be a JSON object")
         return data
 
+    async def get_bot_user_id(self) -> str | None:
+        try:
+            config = await self.get_config()
+        except (httpx.HTTPError, ValueError):
+            return None
+        user_id = str(config.get("bot_id")).strip().lstrip("0")
+        return user_id if user_id.isascii() and user_id.isdecimal() else None
+
     async def query(
         self,
         query: str,

@@ -32,7 +32,7 @@ class SQLiteTrackingRepositoryTests(unittest.IsolatedAsyncioTestCase):
         self.temp_dir.cleanup()
 
     async def test_saves_finds_and_marks_deleted_message(self) -> None:
-        sent_at = datetime(2026, 8, 22, 12, 0, tzinfo=UTC)
+        sent_at = datetime.now(UTC) - timedelta(days=1)
         message = TrackedMessage(
             chat_id="room-1",
             message_id="message-1",
