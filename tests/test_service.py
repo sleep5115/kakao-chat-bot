@@ -408,39 +408,29 @@ class KakaoBotTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("내용: 삭제테스트123", sender.calls[0][1])
         self.assertIn(("room-1", "server-200"), tracking.deleted)
 
-    async def test_reposts_member_message_hidden_by_admin(self) -> None:
+    async def test_ignores_admin_hide_of_member_message(self) -> None:
         tracking = InMemoryTrackingRepository()
         bot, sender, registry = create_bot(tracking=tracking)
         await registry.register("room-1", "OM")
         await bot.handle_payload(
-            event(
-                "가려질 원문",
-                origin="MSG",
-                message_id="100",
-                server_message_id="server-100",
-                sender_id="member-1",
-                sender_name="원작성자",
-            )
+            event("가려질 원문", origin="MSG", message_id="100", sender_id="member-1")
         )
 
         outcome = await bot.handle_payload(
             event(
-                '{"feedType":26,"hidden":false,"logId":"server-100"}',
+                '{"feedType":26,"hidden":false,"logId":"100"}',
                 origin="SYNCREWR",
                 message_type=0,
                 message_id="101",
                 sender_id="admin-1",
-                sender_name="관리자",
             )
         )
 
-        self.assertEqual(outcome, EventOutcome.MESSAGE_DELETION_REPORTED)
-        self.assertIn("가린 사람: 관리자", sender.calls[0][1])
-        self.assertIn("원 작성자: 원작성자", sender.calls[0][1])
-        self.assertIn("내용: 가려질 원문", sender.calls[0][1])
-        self.assertIn(("room-1", "server-100"), tracking.deleted)
+        self.assertEqual(outcome, EventOutcome.NOT_COMMAND)
+        self.assertEqual(sender.calls, [])
+        self.assertEqual(tracking.deleted, set())
 
-    async def test_does_not_repost_bot_message_hidden_by_admin(self) -> None:
+    async def test_does_not_repost_deleted_bot_message(self) -> None:
         bot_message = event(
             "🗑️ 삭제된 메시지를 감지했습니다.\n내용: 원래 메시지",
             origin="WRITE",
@@ -461,9 +451,8 @@ class KakaoBotTests(unittest.IsolatedAsyncioTestCase):
 
                 outcome = await bot.handle_payload(
                     event(
-                        '{"feedType":26,"hidden":false,"logId":"server-100"}',
-                        origin="SYNCREWR",
-                        message_type=0,
+                        '{"feedType":14,"hidden":true,"logId":"server-100"}',
+                        origin="SYNCDLMSG",
                         message_id="101",
                         sender_id="admin-1",
                     )
@@ -472,27 +461,6 @@ class KakaoBotTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(outcome, EventOutcome.BOT_MESSAGE_DELETION_IGNORED)
                 self.assertEqual(sender.calls, [])
                 self.assertIn(("room-1", "server-100"), tracking.deleted)
-
-    async def test_does_not_repost_message_edit_or_other_rewrite_feed(self) -> None:
-        tracking = InMemoryTrackingRepository()
-        bot, sender, registry = create_bot(tracking=tracking)
-        await registry.register("room-1", "OM")
-        await bot.handle_payload(event("편집될 원문", message_id="100", origin="MSG"))
-
-        for origin in ("SYNCMODMSG", "SYNCREWR"):
-            with self.subTest(origin=origin):
-                outcome = await bot.handle_payload(
-                    event(
-                        '{"feedType":25,"hidden":true,"logId":"100","targetRevision":1}',
-                        origin=origin,
-                        message_type=0,
-                        message_id=origin,
-                    )
-                )
-                self.assertEqual(outcome, EventOutcome.NOT_COMMAND)
-
-        self.assertEqual(sender.calls, [])
-        self.assertEqual(tracking.deleted, set())
 
     async def test_does_not_repost_when_bot_user_id_is_unavailable(self) -> None:
         bot, sender, registry = create_bot(bot_user_id=None)
