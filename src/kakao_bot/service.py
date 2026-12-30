@@ -97,7 +97,7 @@ class KakaoBot:
 
         if event.origin in self.MEMBER_EVENT_ORIGINS:
             return await self._handle_member_event(event)
-        if event.origin == "SYNCDLMSG":
+        if event.origin in {"SYNCDLMSG", "SYNCREWR"}:
             return await self._handle_deleted_message(event)
 
         message = event.message.strip()
@@ -318,8 +318,11 @@ class KakaoBot:
         if not await self._room_registry.is_registered(event.chat_id):
             return EventOutcome.NOT_REGISTERED
 
-        deleted_message_id = self._deleted_message_id(event.message)
+        is_hide = event.origin == "SYNCREWR"
+        deleted_message_id = self._deleted_message_id(event)
         if deleted_message_id is None:
+            if is_hide:
+                return EventOutcome.NOT_COMMAND
             logger.warning("Deletion event does not contain a source log ID")
             return EventOutcome.INVALID
 
@@ -334,8 +337,9 @@ class KakaoBot:
                 event, deleted_message_id, actor
             )
         if original is None:
+            action = "가리기 처리" if is_hide else "삭제"
             reply = (
-                f"🗑️ {actor}님이 메시지를 삭제했습니다.\n"
+                f"🗑️ {actor}님이 메시지를 {action}했습니다.\n"
                 "원문은 추적 시작 전 또는 보존 기간이 지난 메시지라 확인할 수 없습니다."
             )
         else:
@@ -355,6 +359,7 @@ class KakaoBot:
                 return EventOutcome.MESSAGE_DELETION_AUTHOR_UNVERIFIED
             if original.sender_id == bot_user_id:
                 self._remember_event(event)
+                logger.info("Skipped reposting a removed bot message")
                 return EventOutcome.BOT_MESSAGE_DELETION_IGNORED
 
             author = await self._resolve_member_name(
@@ -362,9 +367,11 @@ class KakaoBot:
             )
             content_limit = min(self._settings.message_max_chars, 3400)
             content = original.content[:content_limit]
+            description = "가려진" if is_hide else "삭제된"
+            actor_label = "가린 사람" if is_hide else "삭제한 사람"
             reply = (
-                "🗑️ 삭제된 메시지를 감지했습니다.\n"
-                f"삭제한 사람: {actor}\n"
+                f"🗑️ {description} 메시지를 감지했습니다.\n"
+                f"{actor_label}: {actor}\n"
                 f"원 작성자: {author}\n"
                 f"작성 시각: {self._format_time(original.sent_at)}\n"
                 f"내용: {content}"
@@ -372,7 +379,7 @@ class KakaoBot:
 
         await self._reply_sender.reply(event.chat_id, reply)
         self._remember_event(event)
-        logger.info("Reported a deleted message")
+        logger.info("Reported a %s message", "hidden" if is_hide else "deleted")
         return EventOutcome.MESSAGE_DELETION_REPORTED
 
     async def _find_original_in_iris(
@@ -446,12 +453,14 @@ class KakaoBot:
         return "알 수 없는 사용자"
 
     @staticmethod
-    def _deleted_message_id(message: str) -> str | None:
+    def _deleted_message_id(event: IrisEvent) -> str | None:
         try:
-            data = json.loads(message)
+            data = json.loads(event.message)
         except (json.JSONDecodeError, TypeError):
             return None
         if not isinstance(data, Mapping):
+            return None
+        if event.origin == "SYNCREWR" and data.get("feedType") != 26:
             return None
         value = data.get("logId") or data.get("log_id")
         return str(value) if value is not None else None
